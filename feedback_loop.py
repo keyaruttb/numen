@@ -1133,33 +1133,52 @@ class FeedbackLoop(object):
                 "mem_id": mem_id, "n": n}
 
     def _seed_review_intentions(self, review):
+        """复盘结论 → 意向。
+
+        2026-11-29 修：原来 note 全是固定模板（「复盘：看着不错，再观察」），
+        生成 45 条 active 里 34 条是同一句。那不是"想要"，是复述规程。
+        实测后果：真意向（urge 0.11）被这些空话（urge 0.21）压到 30 名之外，
+        上下文里根本露不出来 —— 欲望层等于废了。
+
+        现在 note 带上那条记忆的真实内容，让它变成"我想再去看一眼 X"。
+        """
         strength = float(review.get("strength") or 0.0)
         urge = min(1.0, 0.35 + strength * 0.5)
         mid = review.get("mem_id")
+        # 把那条记忆的正文抓出来，当"想看的东西"
+        _topic = ""
+        if mid:
+            try:
+                _r = self.db.execute("SELECT raw FROM mem WHERE id=?", (int(mid),)).fetchone()
+                if _r and _r[0]:
+                    _topic = str(_r[0]).replace("\n", " ").strip()[:34]
+            except Exception:
+                _topic = ""
+        _t = ("：" + _topic) if _topic else ""
         if review["side"] == "positive":
             if review["promoted"]:
                 self._upsert_intention(mem_id=mid, direction="approach",
                                        kind="replay", drive="competence",
-                                       urge=urge, note="复盘：做对了，可以延续")
+                                       urge=urge, note="做对了，可以延续" + _t)
                 self._upsert_intention(mem_id=mid, direction="approach",
                                        kind="explore", drive="curiosity",
-                                       urge=urge * 0.8, note="复盘：往这个方向再深挖")
+                                       urge=urge * 0.8, note="想再往这个方向深挖" + _t)
             else:
                 self._upsert_intention(mem_id=mid, direction="approach",
                                        kind="explore", drive="curiosity",
-                                       urge=urge * 0.4, note="复盘：看着不错，再观察")
+                                       urge=urge * 0.4, note="想再观察一阵" + _t)
         else:
             if review["promoted"]:
                 self._upsert_intention(mem_id=mid, direction="avoid",
                                        kind="self_check", drive="order",
-                                       urge=urge, note="复盘：先自查再动手")
+                                       urge=urge, note="先自查再动手" + _t)
                 self._upsert_intention(mem_id=mid, direction="approach",
                                        kind="learn_more", drive="curiosity",
-                                       urge=urge * 0.7, note="复盘：短板补一下")
+                                       urge=urge * 0.7, note="这块短板我想补一下" + _t)
             else:
                 self._upsert_intention(mem_id=mid, direction="avoid",
                                        kind="self_check", drive="order",
-                                       urge=urge * 0.4, note="复盘：有点不稳，留意")
+                                       urge=urge * 0.4, note="有点不稳，留意着" + _t)
 
     # ---- 复盘自动确认（V10.10）----
     # 为什么要有这一条：`confirm_review()` 原来只有 HTTP 路由，没有人会去点它，

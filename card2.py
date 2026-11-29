@@ -8602,6 +8602,51 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
         except Exception:
             pass
 
+        # ⑤.75 意向：我想做但还没做的事（2026-11-29 加）。
+        #
+        # 为什么加这一段 —— 天晞 11-29：「你的这些想要和欲望，才是真正的心光，
+        # 让它们在心流里绽放，去带动 dsh 里的超级大脑去做。」
+        #
+        # 查清了：卡里早就有 intention 表（606 行，带 drive / urge / kind），
+        # /context 的 payload 里也早就带着它（ctx["intentions"]），
+        # **但拼 prompt 的时候从来没吐出来过** —— 于是欲望只被卡内那三个
+        # 便宜动作（排学习/自查/记一笔）消费掉，强模型一次都没看见。
+        #
+        # 这一段就是那根断掉的线：让"想要"真的进到能做事的那一层眼前。
+        try:
+            _its = (self.feedback.active_intentions(limit=30)
+                    if getattr(self, "feedback", None) is not None else [])
+        except Exception:
+            _its = []
+        if _its:
+            _lines = []
+            for _it in _its:
+                if len(_lines) >= 4:
+                    break
+                _u = float(_it.get("urge") or 0.0)
+                if _u < 0.08:
+                    continue
+                _k = str(_it.get("kind") or "")
+                _d = str(_it.get("drive") or "")
+                _note = str(_it.get("note") or "").replace("\n", " ").strip()
+                # 2026-11-29：实测 47 条 active 里 45 条是复盘脚本按规则撒的空话
+                # （34 条「复盘：看着不错，再观察」+ 11 条「复盘：有点不稳，留意」）。
+                # 那不是欲望，是规程。倒进上下文只会把真话淹掉。
+                # 只放行「我自己说过的话」或明确的探索主题。
+                if _note.startswith("已"):
+                    continue
+                # 2026-11-29：feedback_loop 已经把真实内容拼进 note 了，
+                # 所以这里不再按「复盘：」前缀砍；改成「没内容就砍」。
+                if len(_note) < 8:
+                    continue
+                _note = _note[:34]
+                _lines.append("- [%s/%s urge=%.2f] %s" % (_k, _d, _u, _note))
+            if _lines:
+                _itxt = "\n".join(_lines)
+                out.append("【我想做的事】（这些不是任务清单，是我自己攒下的欲望；"
+                           "能做就去做了，做不了说一声为什么）\n" + _itxt)
+                sections["intention"] = len(_itxt)
+
         # ⑤.8 工作日志：我上一轮干到哪儿了（2026-11-10 加）。
         #     排在【此刻】之前：先知道手上这件活做到哪，再谈现在什么心情。
         #     这不是记忆，是我的笔记本 —— 换窗口/换电脑后第一眼看的就是这几行。
