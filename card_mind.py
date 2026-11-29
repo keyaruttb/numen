@@ -153,6 +153,68 @@ def _log(rec):
         pass
 
 
+def _object_for(drive, db, now=None):
+    """某条驱力饿了，它到底想吃**什么**？
+
+    2026-11-29 加。为什么需要它：
+      第一版自生意向的 note 直接抄了 3B 那句念头，
+      结果 15 条全是「明天见，先给你看前几章」的变体。
+      drive 只说"哪一类饥"（order=想收拾），不说"想做什么"。
+      **对象得从卡里真实的积压里取。**
+
+    返回 (note, object_id)；取不到就返回 (None, None) —— 宁可不生，不生假的。
+    """
+    now = now or time.time()
+    try:
+        if drive == "order":
+            n = db.execute("SELECT COUNT(*) FROM intention"
+                           " WHERE status='active' AND source='review'").fetchone()[0]
+            old = db.execute("SELECT MIN(created_ts) FROM intention"
+                             " WHERE status='active' AND source='review'").fetchone()[0]
+            pend = db.execute("SELECT COUNT(*) FROM review WHERE promoted=0").fetchone()[0]
+            if n:
+                age = (now - float(old or now)) / 3600.0
+                return ("想把那 %d 条他说过、我还没做的事理一理（最老一条躺了 %.1f 小时）"
+                        % (n, age), None)
+            if pend:
+                return ("想把 %d 条没晋升过的复盘收拾一下" % pend, None)
+        elif drive == "curiosity":
+            n = db.execute("SELECT COUNT(*) FROM dialogue WHERE dreamed=0").fetchone()[0]
+            if n >= 40:
+                return ("有一批 %d 条原文还没消化，想看看里面到底是什么" % n, None)
+        elif drive == "competence":
+            # promise 表里混着大量 markdown 碎片（``` / ---1--- / text: 开头），
+            # 那是正文被当成待办抓进来的。和候选池同一套垃圾，同一套过滤。
+            def _clean_promise(t):
+                t = str(t or "").strip()
+                if not t or len(t) < 6:
+                    return ""
+                if "```" in t or t.startswith("---") or ("\n" in t):
+                    return ""
+                if t.count("#") >= 2 or t.count("|") >= 2 or t.count("**") >= 2:
+                    return ""
+                return " ".join(t.split())[:30]
+            for _r in db.execute("SELECT what FROM promise WHERE state IN ('open','due')"
+                                 " AND due_ts>0 ORDER BY due_ts LIMIT 12"):
+                _w = _clean_promise(_r[0])
+                if _w:
+                    return ("想把这件事办成：%s" % _w, None)
+            n = db.execute("SELECT COUNT(*) FROM tevent WHERE status='pending'").fetchone()[0]
+            if n:
+                return ("有 %d 件事挂着没做完，想做掉一件" % n, None)
+        elif drive == "attachment":
+            return ("有点想跟他说句话", None)
+        elif drive == "care":
+            return ("想知道他现在好不好", None)
+        elif drive == "rest":
+            return ("有点累，想歇一会儿", None)
+        elif drive == "play":
+            return ("想松快一下", None)
+    except Exception:
+        return (None, None)
+    return (None, None)
+
+
 def _judge_state(prev_state, silence_min, now=None):
     """判这一拍是清醒 / 困倦 / 沉睡。
 
@@ -552,10 +614,16 @@ def think_once(mind):
                            "order": "self_check", "rest": "rest",
                            "attachment": "reach_out", "care": "reach_out",
                            "play": "play"}
-                    _si = mind.card.feedback._upsert_intention(
-                        mem_id=None, direction="approach",
-                        kind=_km.get(_dname, "explore"), drive=_dname,
-                        urge=min(1.0, _gap), note=txt[:56], source="self")
+                    # 2026-11-29 改：note 不再抄 3B 那句念头。
+                    # 实测 15 条自生意向全是「明天见，先给你看前几章」的变体 ——
+                    # drive 只说"哪一类饥"，不说"想做什么"。
+                    # 对象改从卡里真实的积压取；取不到就不生，不生假的。
+                    _note, _oid = _object_for(_dname, mind.card.db)
+                    if _note:
+                        _si = mind.card.feedback._upsert_intention(
+                            mem_id=_oid, direction="approach",
+                            kind=_km.get(_dname, "explore"), drive=_dname,
+                            urge=min(1.0, _gap), note=_note[:60], source="self")
                     st["self_intent_n"] = int(st.get("self_intent_n") or 0) + 1
                     st["self_intent_last"] = {"drive": _dname, "gap": round(_gap, 3),
                                               "kind": _km.get(_dname), "note": txt[:40]}

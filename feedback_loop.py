@@ -906,9 +906,17 @@ class FeedbackLoop(object):
                     "UPDATE intention SET last_touch_ts=? WHERE id=? AND status='active'",
                     (now, int(iid)))
             else:
+                # 2026-11-29 修：原来这里直接 note=? 覆盖原文 ——
+                # 实测 24 条的正文被冲成了同一句「已排学习，等真学」。
+                # 和「已自查」那次是同一个错：**为了标状态，把内容弄丢了。**
+                # 现在改成追加标记，不覆盖原文。
+                _mark = "〔%s〕" % str(note)[:40]
                 self.db.execute(
-                    "UPDATE intention SET last_touch_ts=?, note=? WHERE id=? AND status='active'",
-                    (now, str(note)[:120], int(iid)))
+                    "UPDATE intention SET last_touch_ts=?,"
+                    " note=CASE WHEN COALESCE(note,'') LIKE ? THEN note"
+                    "           ELSE COALESCE(note,'') || ' ' || ? END"
+                    " WHERE id=? AND status='active'",
+                    (now, "%" + _mark + "%", _mark, int(iid)))
             self.db.commit()
             return True
         except Exception:
