@@ -1669,6 +1669,47 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
                     _cur = float(self.mo["d"].get(_k) or 0.0)
                     if _cur < _tgt:
                         self.mo["d"] = motiv.itch(self.mo["d"], _k, _tgt - _cur)
+
+        # 🔧 2026-11-29：补三处缺失的「勾起」入口。
+        #
+        # 实测：22 条自生意向全是 order。查下来七条驱力只有三个入口：
+        #   order       ← 只靠差评勾起
+        #   competence  ← 只靠好评压低，没有抬高入口
+        #   attachment/care ← 只靠「久不说话」
+        #   curiosity / play / rest ← **完全没有入口**，永远钉在基线上
+        # 于是「心光」只有一种颜色 —— 只有被骂了才想要东西。
+        #
+        # 补三处，全部用已有的数据，不新造传感器：
+        #   rest / play  ← 连续清醒多久（距上次沉睡/空闲）
+        #   curiosity    ← 待消化的原文有多少（攒得越多越想看）
+        try:
+            # ① 连续清醒越久，越想歇、越想松快
+            # awake_since 原来根本不存在 —— 取不到就取 now，_awake_h 恒为 0，
+            # 这条入口等于没写。第一次到这里时种下，之后一直用。
+            _as = self.mo.get("awake_since")
+            if not _as:
+                _as = now
+                self.mo["awake_since"] = now
+                try:
+                    self._save_motiv()
+                except Exception:
+                    pass
+            _awake_h = max(0.0, (now - float(_as)) / 3600.0)
+            for _k2, _cap2, _rate2 in (("rest", 0.34, 0.030),
+                                       ("play", 0.26, 0.022)):
+                _t2 = float(motiv.DRIVES[_k2][0]) + min(_cap2, _awake_h * _rate2)
+                _c2 = float(self.mo["d"].get(_k2) or 0.0)
+                if _c2 < _t2:
+                    self.mo["d"] = motiv.itch(self.mo["d"], _k2, _t2 - _c2)
+            # ② 没消化的原文越多，好奇心越涨（40 条起算，400 条封顶）
+            _pend = self.db.execute(
+                "SELECT COUNT(*) FROM dialogue WHERE dreamed=0").fetchone()[0]
+            _t3 = float(motiv.DRIVES["curiosity"][0]) + min(0.30, max(0.0, (_pend - 40) / 1200.0))
+            _c3 = float(self.mo["d"].get("curiosity") or 0.0)
+            if _c3 < _t3:
+                self.mo["d"] = motiv.itch(self.mo["d"], "curiosity", _t3 - _c3)
+        except Exception:
+            pass
         dk = self._day_key(now)
         last_spoke = self._last_user_ts()
         ctx = {"now": now, "last_spoke_ts": last_spoke,
