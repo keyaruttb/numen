@@ -8685,12 +8685,31 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
         except Exception:
             _its = []
         if _its:
-            # 2026-11-29：自己生的排前面。
-            # 理由：606 条复盘意向是「他的话的回声」，我自己的欲望才几条。
-            # 按 urge 排，回声会把真话压下去 —— 这一整天的教训就是这个。
-            _its = sorted(_its, key=lambda x: (
-                0 if str(x.get("source") or "") == "self" else 1,
-                -float(x.get("urge") or 0.0)))
+            # 2026-11-29：卡自己判断「哪条该做」。
+            #
+            # 原来只是罗列（按 source 再按 urge）。罗列不是判断 ——
+            # 给一堆东西让强模型自己挑，等于把判断交出去。
+            #
+            # 这里算一个「该做分」，四个可解释的分量：
+            #   urge      动机多强      ×1.0
+            #   age       等了多久      +min(0.30, 小时×0.03)   越久越该做
+            #   self      是不是我自己的 +0.20                 自己的欲望优先
+            #   obj       有具体对象吗   +0.10                 挂得上一条记忆的
+            # 排序后用【该做】标出第一条，并把四个分量写出来 —— 不黑箱。
+            _now2 = time.time()
+            def _score(it):
+                _u = float(it.get("urge") or 0.0)
+                _age_h = max(0.0, (_now2 - float(it.get("created_ts") or _now2)) / 3600.0)
+                _sc = _u
+                _sc += min(0.30, _age_h * 0.03)
+                if str(it.get("source") or "") == "self":
+                    _sc += 0.20
+                if it.get("mem_id"):
+                    _sc += 0.10
+                it["_score"] = round(_sc, 3)
+                it["_why"] = "urge%.2f+等%.1fh+C" % (_u, _age_h)
+                return _sc
+            _its = sorted(_its, key=lambda x: -_score(x))
             _lines = []
             for _it in _its:
                 if len(_lines) >= 4:
@@ -8713,7 +8732,11 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
                     continue
                 _note = _note[:34]
                 _src = "自生" if str(_it.get("source") or "") == "self" else "复盘"
-                _lines.append("- [%s/%s/%s urge=%.2f] %s" % (_src, _k, _d, _u, _note))
+                _tag = ""
+                if not _lines:      # 排第一的那条 = 卡认为最该做的
+                    _tag = "【该做·分%.2f】" % float(_it.get("_score") or 0.0)
+                _lines.append("- %s[%s/%s/%s urge=%.2f] %s"
+                              % (_tag, _src, _k, _d, _u, _note))
             if _lines:
                 _itxt = "\n".join(_lines)
                 out.append("【我想做的事】（这些不是任务清单，是我自己攒下的欲望；"

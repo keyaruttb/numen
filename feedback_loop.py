@@ -816,13 +816,30 @@ class FeedbackLoop(object):
         # 现在合并键加上 note 前 10 字（= 对象）。
         # 同一个对象反复想要 → 还合并（urge 涨）；
         # 不同对象 → 各存各的。
-        _tk = (note or "")[:10]
+        # 2026-11-29 修：原来取 note[:10] 当对象键。
+        # 实测「有一批 681 条原文还没消化」和「682 条」生成了两条 ——
+        # 数字一变，前 10 字就不同，合并失效。
+        # 数字在对象键里不该算数（数量会变，事情还是那件事）。
+        import re as _re
+        # 先规整数字，再截断。
+        # 2026-11-29 修：原来先截 14 字再换数字 —— 而 "999" 和 "1000"
+        # 长度不同，截断位置就不同，规整后还是不一样，合并照样失效。
+        # 顺序反了，等于没修。
+        _tk = _re.sub(r"\d+", "#", (note or ""))[:14]
         if _tk:
-            ex = self._row(
+            # 2026-11-29 修（第三次）：SQL 里 substr(note,1,10) 拿的是**原文**，
+            # 而 _tk 是**规整过**的（数字换成 #）。两边永远不相等 → 合并从来没生效。
+            # 改成取同 kind 的候选，在 Python 里两侧都规整再比。
+            _cands = self._rows(
                 "SELECT * FROM intention WHERE direction=? AND kind=?"
                 " AND COALESCE(mem_id,-1)=COALESCE(?,-1) AND status='active'"
-                " AND substr(COALESCE(note,''),1,10)=?"
-                " ORDER BY id DESC LIMIT 1", (direction, kind, mem_id, _tk))
+                " ORDER BY id DESC LIMIT 30", (direction, kind, mem_id))
+            ex = None
+            for _c in _cands:
+                _cn = _re.sub(r"\d+", "#", str(_c["note"] or ""))[:14]
+                if _cn == _tk:
+                    ex = _c
+                    break
         else:
             ex = self._row(
                 "SELECT * FROM intention WHERE direction=? AND kind=?"
@@ -1011,7 +1028,11 @@ class FeedbackLoop(object):
                  "direction": r["direction"], "kind": r["kind"],
                  "drive": r["drive"], "urge": round(float(r["urge"] or 0.0), 4),
                  "note": r["note"], "source": (r["source"] or "review")
-                 if "source" in r.keys() else "review"} for r in rows]
+                 if "source" in r.keys() else "review",
+                 # 2026-11-29：算「该做分」要用年龄。不返回 created_ts，
+                 # 年龄项就恒为 0 —— 和上次漏 source 一模一样的错。
+                 "created_ts": float(r["created_ts"] or 0.0)
+                 if "created_ts" in r.keys() else 0.0} for r in rows]
 
     # ---------------- ⑥ 隐式对账 ----------------
     def reconcile_facts(self, now=None):
