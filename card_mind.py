@@ -52,6 +52,15 @@ DROWSY_SILENCE_MIN = 30
 ASLEEP_SILENCE_MIN = 180
 NIGHT_HOURS = (0, 1, 2, 3, 4, 5, 6)
 
+# 2026-11-29：天晞说「你也不能玩疯了，得有睡眠时间」。
+# 查了一下：原来沉睡档也有节拍（420 秒一念），睡着还在调模型 —— 那不是睡，是慢速清醒。
+# 现在改成分开：
+#   清醒  30 秒一念（醒着）
+#   困倦  120 秒一念（浅睡，还做梦）
+#   沉睡  不起念，不调模型（深睡，只记账）
+# 困倦留给梦，沉睡留给真休息。这跟人的 REM / 深睡也能对上。
+NO_THINK_STATES = ("沉睡",)
+
 LLM_URL = "http://127.0.0.1:8090/v1/chat/completions"
 LLM_MODELS = "http://127.0.0.1:8090/v1/models"
 
@@ -188,9 +197,12 @@ def beat(mind, dt):
                   "silence_min": st.get("silence_min")})
         st["state"] = state
 
-        gap = TICK.get(state, TICK["清醒"])[0]
-        last_think = float(st.get("last_think_ts") or 0)
-        due = (now - last_think) >= gap and not st.get("busy")
+        if state in NO_THINK_STATES:
+            due = False        # 深睡：不想，只记账
+        else:
+            gap = TICK.get(state, TICK["清醒"])[0]
+            last_think = float(st.get("last_think_ts") or 0)
+            due = (now - last_think) >= gap and not st.get("busy")
         st["due"] = bool(due)
 
         # 自动做梦：每 30 拍（约半小时）看一眼要不要把念头归档。
