@@ -91,3 +91,6 @@ logs-8848/llama-server.log*
 
 card_llm.state.json
 card_llm.state.json.*
+
+# 2026-11-29：所有 card_*.state.json 都是运行态，一律不入库
+card_*.state.json
