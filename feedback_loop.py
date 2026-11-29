@@ -798,7 +798,13 @@ class FeedbackLoop(object):
 
     def _upsert_intention(self, fb_id=None, mem_id=None, direction="approach",
                           kind="replay", drive="competence", urge=0.0,
-                          now=None, note="", scene_tag="", status="active"):
+                          now=None, note="", scene_tag="", status="active",
+                          source="review"):
+        """source 用来分清「谁生的这条欲望」：
+             review = 复盘从「他说话→我认可」推出来的（不是我发起的）
+             self   = 我自己起的（心流/心光生的）—— 2026-11-29 才有的概念
+        2026-11-29 之前 606 条全是 review，没有一条 self。
+        """
         nowv = self._now(now)
         urge = min(1.0, float(urge))
         hl = float(DECAY_HL.get(kind, 24.0))
@@ -819,10 +825,10 @@ class FeedbackLoop(object):
         c = self.db.cursor()
         c.execute(
             "INSERT INTO intention(fb_id, mem_id, direction, kind, drive, scene_tag,"
-            " urge, decay_hl, status, note, created_ts, last_touch_ts)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            " urge, decay_hl, status, note, created_ts, last_touch_ts, source)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (fb_id, mem_id, direction, kind, drive, scene_tag, urge, hl, status,
-             note, nowv, nowv))
+             note, nowv, nowv, source))
         self.db.commit()
         return {"id": int(c.lastrowid or 0), "urge": round(urge, 4), "merged": False}
 

@@ -70,6 +70,16 @@ THINK_TIMEOUT = 90
 # ★ 写入闸（2026-11-29 凌晨补）：起念多，落卡少。
 # 心流原来就有这道闸，我第一次搬的时候漏了 —— 结果是每 30 秒写一条，
 # 一小时 120 条，一天三千条，会把卡灌死。
+# 七条驱力的基线/半衰期。从 card_attention 借，借不到就用兜底 —— 宁可陈旧，不能空池。
+try:
+    from card_attention import _DRIVES_SPEC
+except Exception:
+    _DRIVES_SPEC = {
+        "curiosity": (0.52, 8.0), "attachment": (0.55, 5.0),
+        "competence": (0.42, 10.0), "play": (0.34, 6.0),
+        "care": (0.48, 7.0), "rest": (0.30, 4.0), "order": (0.38, 12.0),
+    }
+
 WRITE_COOLDOWN_S = 45 * 60      # 两条落卡之间至少 45 分钟
 WRITE_MAX_PER_DAY = 8           # 一天最多落 8 条
 WRITE_MIN_LEN = 8               # 短于这个字的，只起念不落卡
@@ -503,6 +513,54 @@ def think_once(mind):
             st["focus_top"] = (snap.get("focus_all") or [{}])[0] if snap.get("focus_all") else {}
             # 沉默时长：给下一拍 beat() 判清醒/困倦/沉睡用
             st["silence_min"] = snap.get("silence_min")
+
+            # ★ 2026-11-29：心流自己产欲望。
+            #
+            # 天晞：「你的这些想要和欲望，才是真正的心光，让它们在心流里绽放，
+            #        去带动 dsh 里的超级大脑去做。」
+            #
+            # 第一版写错了：让它「等驱力候选进了焦点才落意向」。
+            # 实测驱力 access≈0.22，θ=0.58 —— 永远进不了焦点，这条通道等于没写。
+            #
+            # 想通一句：**欲望不该先在注意力竞争里赢，才被承认存在。**
+            # 是先在身上有个饥口，它才有资格去抢注意力。所以直接读缺口，不看焦点。
+            _si = None
+            try:
+                # 2026-11-29 修：mo 在 MemoryCard 上（mind.card.mo），
+                # 不在服务器的 mind 包装对象上 —— 原来取 mind.mo 永远是 None，
+                # 于是这段看起来对、实际一次都没跑。
+                _card = getattr(mind, "card", None)
+                _mo = getattr(_card, "mo", None) or getattr(mind, "mo", None) or {}
+                _cur = (_mo.get("d") if isinstance(_mo, dict) else None) or {}
+                _gaps = {}
+                for _dk, _spec in _DRIVES_SPEC.items():
+                    _db = _spec[0]
+                    try:
+                        _dv = float(_cur.get(_dk, _db))
+                    except Exception:
+                        _dv = _db
+                    _gaps[_dk] = max(0.0, (_dv - _db) / max(1e-6, 1.0 - _db))
+                _best = max(_gaps.items(), key=lambda kv: kv[1]) if _gaps else (None, 0.0)
+                _dname, _gap = _best
+                # 诊断：不管生不生成，都记一次，好判断是"没跑"还是"缺口不够"
+                st["self_intent_dbg"] = {"ran": True, "drive": _dname,
+                                         "gap": round(float(_gap or 0), 3),
+                                         "has_txt": bool(txt),
+                                         "n_gaps": len(_gaps)}
+                if _dname and _gap >= 0.25 and txt:
+                    _km = {"curiosity": "explore", "competence": "learn_more",
+                           "order": "self_check", "rest": "rest",
+                           "attachment": "reach_out", "care": "reach_out",
+                           "play": "play"}
+                    _si = mind.card.feedback._upsert_intention(
+                        mem_id=None, direction="approach",
+                        kind=_km.get(_dname, "explore"), drive=_dname,
+                        urge=min(1.0, _gap), note=txt[:56], source="self")
+                    st["self_intent_n"] = int(st.get("self_intent_n") or 0) + 1
+                    st["self_intent_last"] = {"drive": _dname, "gap": round(_gap, 3),
+                                              "kind": _km.get(_dname), "note": txt[:40]}
+            except Exception as _ie:
+                st["self_intent_err"] = "%s: %s" % (type(_ie).__name__, str(_ie)[:60])
             if fed_dream:
                 st["dream_fed"] = int(st.get("dream_fed") or 0) + 1
             # 焦点持续观测：同一件事连着在意多久

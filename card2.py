@@ -8640,7 +8640,8 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
                 if len(_note) < 8:
                     continue
                 _note = _note[:34]
-                _lines.append("- [%s/%s urge=%.2f] %s" % (_k, _d, _u, _note))
+                _src = "自生" if str(_it.get("source") or "") == "self" else "复盘"
+                _lines.append("- [%s/%s/%s urge=%.2f] %s" % (_src, _k, _d, _u, _note))
             if _lines:
                 _itxt = "\n".join(_lines)
                 out.append("【我想做的事】（这些不是任务清单，是我自己攒下的欲望；"
