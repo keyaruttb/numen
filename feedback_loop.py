@@ -914,6 +914,60 @@ class FeedbackLoop(object):
         except Exception:
             return False
 
+    def mark_intention(self, iid, by="strong", note=None, now=None):
+        """把一条意向关掉，并记下**是谁做的、做了什么**。
+
+        2026-11-29 加。为什么需要它：
+          原来只有 consume（标已完成，不记谁做的）。
+          于是「强模型有没有真去做」这件事无法观测 —— 欲望只能看见，不能结账。
+          一条关掉的意向，必须能回答：谁关的？做完的是什么？
+
+        by: card（卡内便宜动作）/ strong（强模型）/ human / expired（超时无人动）
+        """
+        now = float(now or time.time())
+        try:
+            self.db.execute(
+                "UPDATE intention SET status='consumed', handled_by=?, handled_ts=?,"
+                " last_touch_ts=?, note=COALESCE(?, note)"
+                " WHERE id=? AND status='active'",
+                (str(by)[:20], now, now,
+                 (str(note)[:120] if note else None), int(iid)))
+            self.db.commit()
+            return True
+        except Exception:
+            return False
+
+    def expire_intentions(self, max_age_h=24.0, now=None):
+        """躺太久没人动的意向：标 expired，写清原因，不静默丢弃。
+
+        为什么要这条：实测 47 条 review 最老已待 26.3 小时，
+        再待下去 active 就变成噪音堆，真欲望会被埋掉。
+        **过期不是删除 —— 状态和原因都留着，可以翻出来看。**
+        """
+        now = float(now or time.time())
+        cut = now - float(max_age_h) * 3600.0
+        try:
+            rows = self.db.execute(
+                "SELECT id FROM intention WHERE status='active' AND created_ts<?",
+                (cut,)).fetchall()
+            n = 0
+            for r in rows:
+                iid = int(r[0])
+                # 2026-11-29 修：原来写 "%%d" 再 % 值 —— %% 在 % 运算里变成字面 %d，
+                # 等于没有格式符，% 值 就报 "not all arguments converted"。
+                # 方法被 try 吞掉，返回 -1，看起来像"没东西过期"。
+                _tag = " 〔%d 小时无人动，过期〕" % int(max_age_h)
+                self.db.execute(
+                    "UPDATE intention SET status='expired', handled_by='expired',"
+                    " handled_ts=?, note=COALESCE(note,'') || ?"
+                    " WHERE id=? AND status='active'",
+                    (now, _tag, iid))
+                n += 1
+            self.db.commit()
+            return n
+        except Exception:
+            return -1
+
     def decay_intentions(self, now=None):
         nowv = self._now(now)
         rows = self._rows("SELECT * FROM intention WHERE status='active'")

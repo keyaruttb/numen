@@ -7622,6 +7622,14 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
                     done.append(("pending", kind, "等强模型"))
             except Exception as ex:
                 done.append(("err", kind, str(ex)[:60]))
+        # 过期：躺太久没人动的标 expired，写清原因（不静默丢弃）
+        try:
+            _exp = fb.expire_intentions(max_age_h=24.0, now=now)
+            if _exp and _exp > 0:
+                done.append(("expired", "expired", "%d 条超 24 小时" % _exp))
+        except Exception:
+            pass
+
         if done and hasattr(self, "worklog_add"):
             try:
                 self.worklog_add("意向行动：" + "；".join("%s(%s)" % (a, c) for a, _b, c in done),

@@ -1403,6 +1403,48 @@ class Handler(BaseHTTPRequestHandler):
                         _tid, "".join(traceback.format_stack(_f)[-6:])))
                 return self._send(200, {"ok": True, "stacks": _out})
 
+            if method == "GET" and path == "/intention":
+                # 2026-11-29：看「我想做的事」攒成什么样了（含年龄和谁接的手）
+                try:
+                    _now = time.time()
+                    rows = m.card.db.execute(
+                        "SELECT id, source, kind, drive, urge, status,"
+                        " created_ts, handled_by, note FROM intention"
+                        " WHERE status IN ('active','consumed','expired')"
+                        " ORDER BY (status='active') DESC, (source='self') DESC,"
+                        " urge DESC LIMIT 40").fetchall()
+                    out = []
+                    for r in rows:
+                        out.append({
+                            "id": int(r[0]), "source": r[1], "kind": r[2],
+                            "drive": r[3], "urge": round(float(r[4] or 0), 3),
+                            "status": r[5],
+                            "age_h": round((_now - float(r[6] or _now)) / 3600.0, 2),
+                            "handled_by": r[7],
+                            "note": (r[8] or "")[:60]})
+                    _stat = {}
+                    for r in m.card.db.execute(
+                            "SELECT status, source, COUNT(*) FROM intention"
+                            " GROUP BY status, source"):
+                        _stat["%s/%s" % (r[0], r[1])] = int(r[2])
+                    return self._send(200, {"ok": True, "items": out, "stat": _stat})
+                except Exception as e:
+                    return self._send(500, {"ok": False, "error": str(e)[:200]})
+            if method == "POST" and path == "/intention/done":
+                # 2026-11-29：强模型（我）真做完一条意向时来关它。
+                # 这是「欲望 → 看见 → 真去做」这条链的最后一格。
+                try:
+                    b = self._body()
+                    iid = int(b.get("id") or 0)
+                    if not iid:
+                        return self._send(400, {"ok": False, "error": "E_NO_ID"})
+                    ok = m.card.feedback.mark_intention(
+                        iid, by=str(b.get("by") or "strong")[:20],
+                        note=b.get("note"))
+                    return self._send(200 if ok else 404,
+                                      {"ok": bool(ok), "id": iid})
+                except Exception as e:
+                    return self._send(500, {"ok": False, "error": str(e)[:200]})
             if method == "GET" and path == "/llm":
                 # 2026-11-29：本地模型归卡管 —— 启动/健康/参数都从卡问
                 try:
