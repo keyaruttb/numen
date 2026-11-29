@@ -8738,6 +8738,21 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
                 _lines.append("- %s[%s/%s/%s urge=%.2f] %s"
                               % (_tag, _src, _k, _d, _u, _note))
             if _lines:
+                # 2026-11-29：加「做得到」这一维。
+                # 「该不该做」和「做不做得到」是两件事。要访问外网、或一次要吃几百条的，
+                # 分再高也是空转。卡不猜强模型的能力，只标已知的阻碍。
+                _FA = [("需外网", ("github", "搜索", "爬", "网页", "http")),
+                       ("需分批", ("条原文", "条记忆", "条对话", "条记录", "全部读"))]
+                _ln2 = []
+                for _x in _lines:
+                    _fa = "可直接做"
+                    _lx = _x.lower()
+                    for _tag, _kws in _FA:
+                        if any((_k in _x) or (_k in _lx) for _k in _kws):
+                            _fa = _tag
+                            break
+                    _ln2.append(_x + " 〔" + _fa + "〕")
+                _lines = _ln2
                 _itxt = "\n".join(_lines)
                 out.append("【我想做的事】（这些不是任务清单，是我自己攒下的欲望；"
                            "能做就去做了，做不了说一声为什么）\n" + _itxt)
