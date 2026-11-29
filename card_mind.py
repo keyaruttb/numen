@@ -193,6 +193,16 @@ def beat(mind, dt):
         due = (now - last_think) >= gap and not st.get("busy")
         st["due"] = bool(due)
 
+        # 自动做梦：每 30 拍（约半小时）看一眼要不要把念头归档。
+        # 只吃 source='inner' 的念头（155 条），autoreport 的对话留给强模型。
+        if st["total"] % 30 == 0:
+            try:
+                with mind.lock:
+                    import card_dream
+                    st["dream"] = card_dream.auto_dream(mind, focus_track=st.get("focus_track"))
+            except Exception as _de:
+                st["dream"] = {"err": "%s: %s" % (type(_de).__name__, str(_de)[:60])}
+
         # 受归卡：每 5 拍算一次 ΔD 并写 feeling 表
         if st["total"] % 5 == 0:
             try:

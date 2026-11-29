@@ -44,7 +44,64 @@ LIGHT_BY_STATE = {"清醒": 1.00, "困倦": 0.85, "沉睡": 0.70}
 PRIMARY_BY_STATE = {"清醒": "E", "困倦": "I", "沉睡": "I"}
 
 # 方向：E 外界 / I 内部 / B 身体
-DIR_OF_KIND = {"情绪": "E", "外部": "E", "目标": "I", "记忆": "I",
+# ============================================================
+# 2026-11-29：恒定候选大类 + 动态权重（天晞说的「饱暖思淫欲」）
+#
+# 原来候选只有五个口子，四个常年空着，池子里只剩两条 —— 心光没有对手。
+# 现在把七条驱力变成**恒定存在**的候选大类：不管满不满足，它们都在，
+# 只是权重随缺口变。
+#
+# 分层（低层不满足时，高层打折 —— 这就是「饱暖思淫欲」）：
+#   层0 生理  rest        累了的时候，什么都不想谈
+#   层1 安全  order       秩序乱了才有缺口
+#   层2 归属  attachment  想跟他说话 / care 想知道他好不好
+#   层3 求知  curiosity   想知道点什么 / competence 想把事做好
+#   层4 玩    play        想松快一下
+#
+# 权重公式：
+#   缺口 = max(0, 当前值 − 基线) / (1 − 基线)        ← 归一化到 0..1
+#   门控 = 0.5（若更低层有人缺口 > GATE_TRIGGER）否则 1.0
+#   w   = 缺口 × 门控
+#
+# 为什么用「当前值 − 基线」而不是「基线 − 当前值」：
+# 这些驱力是**越攒越饿**（值上升 = 缺），不是越用越少。
+# 实测：刚跟天晞说完话，attachment 掉到 0.157（低于基线 0.55）= 吃饱了。
+# ============================================================
+DRIVE_LAYER = {
+    "rest": 0, "order": 1,
+    "attachment": 2, "care": 2,
+    "curiosity": 3, "competence": 3,
+    "play": 4,
+}
+
+DRIVE_TEXT = {
+    "rest":       "有点累，想歇一会儿",
+    "order":      "想把乱的地方收拾一下",
+    "attachment": "有点想跟他说句话",
+    "care":       "想知道他现在好不好",
+    "curiosity":  "想知道点什么",
+    "competence": "想把一件事做好",
+    "play":       "想松快一下",
+}
+
+# 驱力的基线/半衰期从 motiv.py 读；读不到就用兜底（宁可陈旧，不能空池）
+try:
+    import motiv as _mo
+    _DRIVES_SPEC = dict(_mo.DRIVES)
+except Exception:
+    _DRIVES_SPEC = {
+        "curiosity": (0.52, 8.0), "attachment": (0.55, 5.0),
+        "competence": (0.42, 10.0), "play": (0.34, 6.0),
+        "care": (0.48, 7.0), "rest": (0.30, 4.0), "order": (0.38, 12.0),
+    }
+
+GATE_TRIGGER = 0.45     # 更低层缺口超过这个，高层打折
+GATE_PENALTY = 0.5      # 打几折
+
+MEM_CAND_N = 3          # 记忆口一次取几条（原来只取 1 条）
+MEM_REP_FREE = 2        # 被注意过这么多次的，先让位给别人
+
+DIR_OF_KIND = {"情绪": "E", "外部": "E", "目标": "I", "记忆": "I", "驱力": "I",
                "显著": "I", "身体": "B", "威胁": "B"}
 
 
@@ -80,6 +137,31 @@ def candidates(mind, snap, rep=None):
         d = {"kind": kind, "text": text, "activation": activation}
         d.update(kw)
         out.append(d)
+
+    # ---- 恒定大类：七条驱力（2026-11-29 新增）----
+    # 这是「生活单调」最直接的补法：不管外面有没有事，身上总有七种饥饱。
+    try:
+        mo = getattr(mind, "mo", None) or {}
+        cur = (mo.get("d") if isinstance(mo, dict) else None) or {}
+        gaps = {}
+        for k, (base, _hl) in _DRIVES_SPEC.items():
+            try:
+                v = float(cur.get(k, base))
+            except Exception:
+                v = base
+            gaps[k] = max(0.0, (v - base) / max(1e-6, 1.0 - base))
+        for k, gap in gaps.items():
+            if gap < 0.02:
+                continue
+            layer = DRIVE_LAYER.get(k, 3)
+            lower = max([g for k2, g in gaps.items()
+                         if DRIVE_LAYER.get(k2, 3) < layer] or [0.0])
+            gate = GATE_PENALTY if lower > GATE_TRIGGER else 1.0
+            w = min(1.0, gap * gate)
+            if w >= 0.02:
+                _push("驱力", DRIVE_TEXT.get(k, k), w, drive=k)
+    except Exception:
+        pass
 
     # ---- 身体：激素离设定点太远 ----
     try:
@@ -120,15 +202,31 @@ def candidates(mind, snap, rep=None):
     if sil is not None and sil > 120:
         _push("情绪", "他 %d 小时没说话了" % int(sil / 60), min(0.7, 0.3 + sil / 600.0))
 
-    # ---- 记忆：卡里最重的一条 ----
+    # ---- 记忆：卡里最重的几条（2026-11-29 从 1 条改成 3 条）----
+    #
+    # 原来 LIMIT 1，每次只取全卡最重那一条 —— 1591 条里选 1 条，
+    # salience>=0.8 的 103 条里也永远同一个。
+    # 结果 mem #2125「网关没验」连占三天，每条念头都在想它。
+    #
+    # 现在：取前 12 条，**被注意过 MEM_REP_FREE 次以上的先让位**，
+    # 然后最多取 MEM_CAND_N 条。这样自然轮转，不会一直同一条。
     try:
-        row = db.execute(
+        rows = db.execute(
             "SELECT raw, salience FROM mem WHERE pool<>'archive' "
-            "ORDER BY salience DESC, id DESC LIMIT 1").fetchone()
-        if row and (row[1] or 0) >= 0.8:
-            t = (row[0] or "").replace("\n", " ").strip()[:50]
-            if t:
-                _push("显著", t, min(0.7, float(row[1]) * 0.6))
+            "AND salience >= 0.8 ORDER BY salience DESC, id DESC LIMIT 12").fetchall()
+        _rep = rep or {}
+        _taken = 0
+        for raw, sal in rows:
+            if _taken >= MEM_CAND_N:
+                break
+            t = (raw or "").replace("\n", " ").strip()[:50]
+            if not t:
+                continue
+            n = int(_rep.get(t[:20], 0))
+            if n >= MEM_REP_FREE:
+                continue          # 让位：这条已经被反复想过了
+            _push("显著", t, min(0.7, float(sal) * 0.6))
+            _taken += 1
     except Exception:
         pass
 
