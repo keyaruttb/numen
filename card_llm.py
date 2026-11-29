@@ -54,6 +54,17 @@ MODEL = os.environ.get("CARD_LLM_MODEL",
 CTX = int(os.environ.get("CARD_LLM_CTX", "4096") or 4096)
 NGL = int(os.environ.get("CARD_LLM_NGL", "99") or 99)
 PORT = int(os.environ.get("CARD_LLM_PORT", "8090") or 8090)
+
+# ── 2026-11-29：远端优先，本机回落 ──────────────────────────────
+# 由来：本机是 GTX 1650 / 4GB，只跑得动 3B，而 3B 会复读。
+# 台式机 RTX 5060 Ti / 16GB，装着 qwen3:14b 等 5 个模型（E:\deepsek\.ollama\models）。
+# 所以：**主用台式机的 14B，台式机不在时回落本机 3B。**
+#
+# 只改这里，卡里所有调模型的地方（card_mind 起念、心流思考）自动跟着换。
+REMOTE = (os.environ.get("CARD_LLM_REMOTE", "http://100.117.210.46:11434") or "").rstrip("/")
+REMOTE_MODEL = os.environ.get("CARD_LLM_REMOTE_MODEL", "qwen3:14b")
+REMOTE_TIMEOUT = float(os.environ.get("CARD_LLM_REMOTE_TIMEOUT", "6") or 6)
+
 BASE = "http://127.0.0.1:%d" % PORT
 
 AUTO = os.environ.get("CARD_LLM_AUTO", "1") not in ("0", "", "off", "false")
@@ -110,8 +121,22 @@ def _args():
             "--host", "127.0.0.1", "--port", str(PORT)]
 
 
+def remote_health(timeout=None):
+    """远端（台式机 Ollama）能不能用。不抛出。"""
+    if not REMOTE:
+        return False
+    try:
+        t = REMOTE_TIMEOUT if timeout is None else timeout
+        with urllib.request.urlopen(REMOTE + "/api/tags", timeout=t) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def health(timeout=PROBE_TIMEOUT):
-    """探活。不抛出、不重启。"""
+    """探活。**远端活着就算活着**；远端不活再看本机。不抛出、不重启。"""
+    if remote_health(timeout):
+        return True
     try:
         with urllib.request.urlopen(BASE + "/v1/models", timeout=timeout) as r:
             return r.status == 200
@@ -271,6 +296,17 @@ def chat(messages, max_tokens=64, temperature=1.0, top_p=0.95,
     **卡里所有要用本地模型的地方都走这一条**，
     以后换模型、改参数、加限流，只改这里。
     """
+    # 2026-11-29：远端（台式机 14B）优先。它活着就不碰本机那口粗粮。
+    if remote_health():
+        _t0 = time.time()
+        txt, err = _chat_remote(messages, max_tokens, temperature, top_p, timeout)
+        if txt is not None:
+            _state["last_ms"] = round((time.time() - _t0) * 1000)
+            _state["last_ok_ts"] = time.time()
+            _state["served_by"] = "remote:" + REMOTE_MODEL
+            return txt, ""
+        _state["last_err"] = "远端失败，回落本机：" + err
+
     if ensure_first and not ensure():
         return None, "模型不可用：" + (_state["last_err"] or "探活失败")
 
@@ -282,6 +318,33 @@ def chat(messages, max_tokens=64, temperature=1.0, top_p=0.95,
         return _chat_locked(messages, max_tokens, temperature, top_p, seed, timeout)
     finally:
         _lk.release()
+
+
+def _chat_remote(messages, max_tokens, temperature, top_p, timeout):
+    """走 Ollama 原生 /api/chat。
+
+    为什么不用 /v1/chat/completions：**qwen3 有思考通道**，
+    走 OpenAI 兼容口时 80 个 token 会全写进 thinking，正文是空的（今天实测）。
+    原生口能显式 think=False。
+    """
+    body = {"model": REMOTE_MODEL,
+            "messages": messages,
+            "stream": False,
+            "think": False,
+            "options": {"num_predict": int(max_tokens),
+                        "temperature": float(temperature),
+                        "top_p": float(top_p)}}
+    try:
+        req = urllib.request.Request(
+            REMOTE + "/api/chat",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            j = json.loads(r.read().decode("utf-8", "replace"))
+        txt = (j.get("message") or {}).get("content") or ""
+        return txt.strip(), ""
+    except Exception as e:
+        return None, "%s: %s" % (type(e).__name__, str(e)[:80])
 
 
 def _chat_locked(messages, max_tokens, temperature, top_p, seed, timeout):
@@ -314,6 +377,9 @@ def info():
     """/health 里那一小块。"""
     return {
         "up": health(),
+        "served_by": _state.get("served_by") or ("remote:" + REMOTE_MODEL if remote_health() else "local"),
+        "remote": REMOTE,
+        "remote_model": REMOTE_MODEL,
         "port": PORT,
         "model": os.path.basename(MODEL),
         "ctx": CTX,
