@@ -808,10 +808,27 @@ class FeedbackLoop(object):
         nowv = self._now(now)
         urge = min(1.0, float(urge))
         hl = float(DECAY_HL.get(kind, 24.0))
-        ex = self._row(
-            "SELECT * FROM intention WHERE direction=? AND kind=?"
-            " AND COALESCE(mem_id,-1)=COALESCE(?,-1) AND status='active'"
-            " ORDER BY id DESC LIMIT 1", (direction, kind, mem_id))
+        # 2026-11-29 修：合并键原来只有 direction+kind+mem_id。
+        # 自生意向的 mem_id 是 NULL → **同 kind 全并成一条**，
+        # 于是"我想做 X"和"我想做 Y"只要都是 order 就变成同一条，
+        # urge 累加到 1.0 封顶，欲望被压成一个计数。
+        #
+        # 现在合并键加上 note 前 10 字（= 对象）。
+        # 同一个对象反复想要 → 还合并（urge 涨）；
+        # 不同对象 → 各存各的。
+        _tk = (note or "")[:10]
+        if _tk:
+            ex = self._row(
+                "SELECT * FROM intention WHERE direction=? AND kind=?"
+                " AND COALESCE(mem_id,-1)=COALESCE(?,-1) AND status='active'"
+                " AND substr(COALESCE(note,''),1,10)=?"
+                " ORDER BY id DESC LIMIT 1", (direction, kind, mem_id, _tk))
+        else:
+            ex = self._row(
+                "SELECT * FROM intention WHERE direction=? AND kind=?"
+                " AND COALESCE(mem_id,-1)=COALESCE(?,-1) AND status='active'"
+                " AND COALESCE(note,'')=''"
+                " ORDER BY id DESC LIMIT 1", (direction, kind, mem_id))
         if ex is not None:
             new = min(1.0, float(ex["urge"] or 0.0) + urge * 0.5)
             try:
@@ -873,6 +890,30 @@ class FeedbackLoop(object):
         except Exception:
             return False
 
+    def touch_intention(self, iid, note=None, now=None):
+        """戳一下意向：更新 last_touch_ts 和 note，**不改状态**。
+
+        2026-11-29 加。为什么需要它：原来只有 consume（标完成了），
+        而「排进学习队列」「记进工作台」这类动作根本不是做完了。
+        用 consume 去表示它们 = 假装做完 + 让欲望从上下文里消失。
+
+        touch 的语义：**我碰到它了，但它还没了。**
+        """
+        now = float(now or time.time())
+        try:
+            if note is None:
+                self.db.execute(
+                    "UPDATE intention SET last_touch_ts=? WHERE id=? AND status='active'",
+                    (now, int(iid)))
+            else:
+                self.db.execute(
+                    "UPDATE intention SET last_touch_ts=?, note=? WHERE id=? AND status='active'",
+                    (now, str(note)[:120], int(iid)))
+            self.db.commit()
+            return True
+        except Exception:
+            return False
+
     def decay_intentions(self, now=None):
         nowv = self._now(now)
         rows = self._rows("SELECT * FROM intention WHERE status='active'")
@@ -900,10 +941,15 @@ class FeedbackLoop(object):
         rows = self._rows(
             "SELECT * FROM intention WHERE status='active' ORDER BY urge DESC LIMIT ?",
             (int(limit),))
+        # 2026-11-29：把 source 一并带出来。
+        # 原来这里漏了它，于是 card2.act_on_intentions 里那句
+        # `if it.get("source") == "self": continue` 永远不成立 ——
+        # 自生意向照样被当成便宜活消费掉。字段不返回，判断就是空的。
         return [{"id": int(r["id"]), "mem_id": r["mem_id"],
                  "direction": r["direction"], "kind": r["kind"],
                  "drive": r["drive"], "urge": round(float(r["urge"] or 0.0), 4),
-                 "note": r["note"]} for r in rows]
+                 "note": r["note"], "source": (r["source"] or "review")
+                 if "source" in r.keys() else "review"} for r in rows]
 
     # ---------------- ⑥ 隐式对账 ----------------
     def reconcile_facts(self, now=None):

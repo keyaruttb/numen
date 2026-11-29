@@ -7577,6 +7577,17 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
         for it in _its:
             if len(done) >= limit:
                 break
+            # 2026-11-29 修：卡内的便宜动作**不认识自由文本**。
+            #
+            # 实测：我把 drive=order 硬映射成 kind=self_check，
+            # 于是「明天见，先给你读新章节」这条念头被当成「做一次事实对账」
+            # 直接 consume 掉了 —— 正文和动作毫无关系，却记成"已完成"。
+            #
+            # 结论：source='self' 的意向一律不在这里消费。
+            # 它们的内容是自由文本，只有强模型看得懂；卡能做的只是把它留在
+            # 【我想做的事】里，让有模型的那一轮真去做。
+            if str(it.get("source") or "") == "self":
+                continue
             kind = str(it.get("kind") or "")
             urge = float(it.get("urge") or 0.0)
             # 便宜的事（自查、记一笔）门槛低一点；要花时间的（学习）才等它更急
@@ -7593,16 +7604,22 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
                     if topic:
                         r = self.learn_enqueue(topic, why="意向：" + kind, source="intention", prio=min(0.9, 0.45 + urge * 0.5))
                         if r:
-                            done.append(("learn", kind, topic))
-                            fb.consume_intention(it["id"], note="已排学习")
+                            # 2026-11-29 改：排进学习队列 ≠ 已经学了。
+                            # 原来这里立刻 consume，等于"排队就算完成"。
+                            # 现在只戳一下、不消费，等真学了（有产出的那一轮）再关。
+                            done.append(("queued", kind, topic))
+                            fb.touch_intention(it["id"], note="已排学习，等真学")
                 elif kind == "self_check":
                     fb.reconcile_facts(now=now)
                     fb.drop_stale(now=now)
                     done.append(("self_check", kind, "过期反馈/事实对账"))
                     fb.consume_intention(it["id"], note="已自查")
                 elif kind == "replay":
-                    done.append(("replay", kind, str(mid or "")))
-                    fb.consume_intention(it["id"], note="记进工作台")
+                    # 2026-11-29 改：原来这里直接 consume，note="记进工作台"。
+                    # **那是假装做完了** —— 记一笔不等于做了。
+                    # 现在不 consume，保持 active，让它继续躺在【我想做的事】里，
+                    # 等有强模型的那一轮真去做。
+                    done.append(("pending", kind, "等强模型"))
             except Exception as ex:
                 done.append(("err", kind, str(ex)[:60]))
         if done and hasattr(self, "worklog_add"):
@@ -8619,6 +8636,12 @@ class MemoryCard(MixHabit, LearnMixin, MixStore):
         except Exception:
             _its = []
         if _its:
+            # 2026-11-29：自己生的排前面。
+            # 理由：606 条复盘意向是「他的话的回声」，我自己的欲望才几条。
+            # 按 urge 排，回声会把真话压下去 —— 这一整天的教训就是这个。
+            _its = sorted(_its, key=lambda x: (
+                0 if str(x.get("source") or "") == "self" else 1,
+                -float(x.get("urge") or 0.0)))
             _lines = []
             for _it in _its:
                 if len(_lines) >= 4:
